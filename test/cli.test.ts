@@ -1213,6 +1213,34 @@ describe("built CLI response request", () => {
     );
   });
 
+  test("256 distinct delivery targets fit a 256-descriptor process limit", async () => {
+    const deliveries = Array.from({ length: 256 }, (_, index) => ({
+      id: `d${index}`,
+      path: join(directory, `delivery-${index}.env`),
+      operation: "set_env",
+      key: "API_TOKEN",
+      field: "api_token",
+    }));
+    for (const { path } of deliveries) await writeFile(path, "");
+
+    const result = Bun.spawnSync(
+      ["/bin/sh", "-c", 'ulimit -n 256 && exec "$@"', "sh", cli, "request", "-"],
+      {
+        stdin: Buffer.from(withDeliveries(deliveries[0]!.path, deliveries)),
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...Bun.env, KEY_KONG_PROMPT_EXECUTABLE: fakePrompt },
+      },
+    );
+
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.toString()).status).toBe("completed");
+    for (const { path } of deliveries) {
+      expect(await readFile(path, "utf8")).toBe('API_TOKEN="highly-secret"\n');
+    }
+  });
+
   test("target replacement returns partial after retaining completed deliveries", async () => {
     const first = join(directory, "partial-first.txt");
     const second = join(directory, "partial-second.txt");

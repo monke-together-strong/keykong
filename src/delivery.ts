@@ -41,10 +41,7 @@ export async function deliver(
   const request: DeliveryWorkerRequest = {
     deliveries,
     values,
-    targets: [...targets].map(([id, identity]) => [
-      id,
-      { dev: String(identity.dev), ino: String(identity.ino) },
-    ]),
+    targets: [...targets],
   };
   worker.postMessage(request);
 

@@ -218,8 +218,13 @@ async function inspectTarget(
   captureContent: boolean,
 ): Promise<{ identity: TargetIdentity; lines: number; content?: Buffer }> {
   try {
-    const { handle, identity } = await deadline.run(openTarget(delivery.path));
-    targetHandles.use(handle);
+    // The caller races validation against the deadline. Always take ownership
+    // of a late open, even if the request has already disposed its handles.
+    await using temporary = new AsyncDisposableStack();
+    const { handle, identity, needsPin } = await openTarget(delivery.path);
+    const owner = needsPin && !targetHandles.disposed ? targetHandles : temporary;
+    owner.use(handle);
+    deadline.assertActive();
     let lines = 1;
     const buffer = Buffer.allocUnsafe(64 * 1024);
     const chunks: Buffer[] = [];
@@ -246,6 +251,12 @@ async function inspectTarget(
     };
   } catch (error) {
     if (error instanceof DeadlineExpired) throw error;
+    if (
+      error instanceof Error && "code" in error &&
+      (error.code === "EMFILE" || error.code === "ENFILE")
+    ) {
+      throw error;
+    }
     invalid(
       `delivery '${delivery.id}' target must be an existing readable and writable regular file`,
     );
@@ -381,18 +392,16 @@ export async function validateRequest(
       continue;
     }
     const target = await inspectTarget(delivery, deadline, targetHandles, true);
-    const targetKey = `${target.identity.dev}:${target.identity.ino}`;
     inspectedTargets.set(delivery.path, target);
-    if (!inspectedTargetsByIdentity.has(targetKey)) {
-      inspectedTargetsByIdentity.set(targetKey, target);
+    if (!inspectedTargetsByIdentity.has(target.identity)) {
+      inspectedTargetsByIdentity.set(target.identity, target);
     }
   }
   for (const [index, delivery] of deliveries.entries()) {
     deadline.assertActive();
     const inspectedTarget = inspectedTargets.get(delivery.path) ??
       await inspectTarget(delivery, deadline, targetHandles, false);
-    const targetKey =
-      `${inspectedTarget.identity.dev}:${inspectedTarget.identity.ino}`;
+    const targetKey = inspectedTarget.identity;
     const cachedTarget = inspectedTargetsByIdentity.get(targetKey);
     const target = cachedTarget === undefined
       ? inspectedTarget

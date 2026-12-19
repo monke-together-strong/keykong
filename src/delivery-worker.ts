@@ -54,7 +54,7 @@ async function execute(
 ) {
   const { handle, identity } = await openTarget(delivery.path);
   try {
-    if (identity.dev !== expected.dev || identity.ino !== expected.ino) {
+    if (identity !== expected) {
       throw new Error("target changed");
     }
 
@@ -94,19 +94,13 @@ self.onmessage = async (event: MessageEvent<DeliveryWorkerRequest>) => {
         String(process.pid),
       );
     }
-    const targets = new Map(
-      event.data.targets.map(([id, identity]) => [
-        id,
-        { dev: BigInt(identity.dev), ino: BigInt(identity.ino) },
-      ]),
-    );
+    const targets = new Map(event.data.targets);
     const failed: string[] = [];
     const environmentTargets = new Map<string, Map<string, string>>();
     for (const delivery of event.data.deliveries) {
       const target = targets.get(delivery.id);
       ok(target, `missing target for ${delivery.id}`);
-      const targetKey = `${target.dev}:${target.ino}`;
-      const protectedValues = environmentTargets.get(targetKey);
+      const protectedValues = environmentTargets.get(target);
       if (
         delivery.operation === "set_env" &&
         protectedValues?.has(delivery.key)
@@ -127,7 +121,7 @@ self.onmessage = async (event: MessageEvent<DeliveryWorkerRequest>) => {
             delivery.key,
             serializeEnvironmentFieldValue(event.data.values, delivery.field),
           );
-          environmentTargets.set(targetKey, targetValues);
+          environmentTargets.set(target, targetValues);
         }
       } catch {
         failed.push(delivery.id);

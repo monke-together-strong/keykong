@@ -66,7 +66,6 @@ export async function requestCommand(
   }
   deadline.assertActive();
 
-  // Keep checked files open so a replacement cannot reuse the same inode.
   await using targetHandles = new AsyncDisposableStack();
   const { request, targets } = await deadline.run(
     validateRequest(raw, deadline, targetHandles),
