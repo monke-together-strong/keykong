@@ -218,12 +218,11 @@ async function inspectTarget(
   captureContent: boolean,
 ): Promise<{ identity: TargetIdentity; lines: number; content?: Buffer }> {
   try {
-    // The caller races validation against the deadline. Always take ownership
-    // of a late open, even if the request has already disposed its handles.
-    await using temporary = new AsyncDisposableStack();
+    // A close waits for pending reads. Keep cleanup inside the validation
+    // deadline race until inspection finishes, including opens that finish late.
+    await using inspection = new AsyncDisposableStack();
     const { handle, identity, needsPin } = await openTarget(delivery.path);
-    const owner = needsPin && !targetHandles.disposed ? targetHandles : temporary;
-    owner.use(handle);
+    inspection.use(handle);
     deadline.assertActive();
     let lines = 1;
     const buffer = Buffer.allocUnsafe(64 * 1024);
@@ -241,6 +240,9 @@ async function inspectTarget(
       for (let index = 0; index < bytesRead; index++) {
         if (buffer[index] === 10) lines++;
       }
+    }
+    if (needsPin && !targetHandles.disposed) {
+      targetHandles.use(inspection.move());
     }
     return {
       identity,
