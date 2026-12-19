@@ -214,38 +214,36 @@ function validateDelivery(
 async function inspectTarget(
   delivery: Delivery,
   deadline: Deadline,
+  targetHandles: AsyncDisposableStack,
   captureContent: boolean,
 ): Promise<{ identity: TargetIdentity; lines: number; content?: Buffer }> {
   try {
     const { handle, identity } = await deadline.run(openTarget(delivery.path));
-    try {
-      let lines = 1;
-      const buffer = Buffer.allocUnsafe(64 * 1024);
-      const chunks: Buffer[] = [];
-      let position = 0;
-      while (true) {
-        const { bytesRead } = await deadline.run(
-          handle.read(buffer, 0, buffer.length, position),
-        );
-        if (bytesRead === 0) break;
-        if (captureContent) {
-          chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
-        }
-        position += bytesRead;
-        for (let index = 0; index < bytesRead; index++) {
-          if (buffer[index] === 10) lines++;
-        }
+    targetHandles.use(handle);
+    let lines = 1;
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    const chunks: Buffer[] = [];
+    let position = 0;
+    while (true) {
+      const { bytesRead } = await deadline.run(
+        handle.read(buffer, 0, buffer.length, position),
+      );
+      if (bytesRead === 0) break;
+      if (captureContent) {
+        chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
       }
-      return {
-        identity,
-        lines,
-        ...(captureContent
-          ? { content: Buffer.concat(chunks, position) }
-          : {}),
-      };
-    } finally {
-      await handle.close();
+      position += bytesRead;
+      for (let index = 0; index < bytesRead; index++) {
+        if (buffer[index] === 10) lines++;
+      }
     }
+    return {
+      identity,
+      lines,
+      ...(captureContent
+        ? { content: Buffer.concat(chunks, position) }
+        : {}),
+    };
   } catch (error) {
     if (error instanceof DeadlineExpired) throw error;
     invalid(
@@ -287,6 +285,7 @@ function countNewlines(content: Buffer): number {
 export async function validateRequest(
   raw: unknown,
   deadline: Deadline,
+  targetHandles: AsyncDisposableStack,
 ): Promise<{
   request: Request;
   targets: Map<string, TargetIdentity>;
@@ -381,7 +380,7 @@ export async function validateRequest(
     ) {
       continue;
     }
-    const target = await inspectTarget(delivery, deadline, true);
+    const target = await inspectTarget(delivery, deadline, targetHandles, true);
     const targetKey = `${target.identity.dev}:${target.identity.ino}`;
     inspectedTargets.set(delivery.path, target);
     if (!inspectedTargetsByIdentity.has(targetKey)) {
@@ -391,7 +390,7 @@ export async function validateRequest(
   for (const [index, delivery] of deliveries.entries()) {
     deadline.assertActive();
     const inspectedTarget = inspectedTargets.get(delivery.path) ??
-      await inspectTarget(delivery, deadline, false);
+      await inspectTarget(delivery, deadline, targetHandles, false);
     const targetKey =
       `${inspectedTarget.identity.dev}:${inspectedTarget.identity.ino}`;
     const cachedTarget = inspectedTargetsByIdentity.get(targetKey);
