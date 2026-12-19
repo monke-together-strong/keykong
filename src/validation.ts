@@ -214,40 +214,51 @@ function validateDelivery(
 async function inspectTarget(
   delivery: Delivery,
   deadline: Deadline,
+  targetHandles: AsyncDisposableStack,
   captureContent: boolean,
 ): Promise<{ identity: TargetIdentity; lines: number; content?: Buffer }> {
   try {
-    const { handle, identity } = await deadline.run(openTarget(delivery.path));
-    try {
-      let lines = 1;
-      const buffer = Buffer.allocUnsafe(64 * 1024);
-      const chunks: Buffer[] = [];
-      let position = 0;
-      while (true) {
-        const { bytesRead } = await deadline.run(
-          handle.read(buffer, 0, buffer.length, position),
-        );
-        if (bytesRead === 0) break;
-        if (captureContent) {
-          chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
-        }
-        position += bytesRead;
-        for (let index = 0; index < bytesRead; index++) {
-          if (buffer[index] === 10) lines++;
-        }
+    // A close waits for pending reads. Keep cleanup inside the validation
+    // deadline race until inspection finishes, including opens that finish late.
+    await using inspection = new AsyncDisposableStack();
+    const { handle, identity, needsPin } = await openTarget(delivery.path);
+    inspection.use(handle);
+    deadline.assertActive();
+    let lines = 1;
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    const chunks: Buffer[] = [];
+    let position = 0;
+    while (true) {
+      const { bytesRead } = await deadline.run(
+        handle.read(buffer, 0, buffer.length, position),
+      );
+      if (bytesRead === 0) break;
+      if (captureContent) {
+        chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
       }
-      return {
-        identity,
-        lines,
-        ...(captureContent
-          ? { content: Buffer.concat(chunks, position) }
-          : {}),
-      };
-    } finally {
-      await handle.close();
+      position += bytesRead;
+      for (let index = 0; index < bytesRead; index++) {
+        if (buffer[index] === 10) lines++;
+      }
     }
+    if (needsPin && !targetHandles.disposed) {
+      targetHandles.use(inspection.move());
+    }
+    return {
+      identity,
+      lines,
+      ...(captureContent
+        ? { content: Buffer.concat(chunks, position) }
+        : {}),
+    };
   } catch (error) {
     if (error instanceof DeadlineExpired) throw error;
+    if (
+      error instanceof Error && "code" in error &&
+      (error.code === "EMFILE" || error.code === "ENFILE")
+    ) {
+      throw error;
+    }
     invalid(
       `delivery '${delivery.id}' target must be an existing readable and writable regular file`,
     );
@@ -287,6 +298,7 @@ function countNewlines(content: Buffer): number {
 export async function validateRequest(
   raw: unknown,
   deadline: Deadline,
+  targetHandles: AsyncDisposableStack,
 ): Promise<{
   request: Request;
   targets: Map<string, TargetIdentity>;
@@ -381,19 +393,17 @@ export async function validateRequest(
     ) {
       continue;
     }
-    const target = await inspectTarget(delivery, deadline, true);
-    const targetKey = `${target.identity.dev}:${target.identity.ino}`;
+    const target = await inspectTarget(delivery, deadline, targetHandles, true);
     inspectedTargets.set(delivery.path, target);
-    if (!inspectedTargetsByIdentity.has(targetKey)) {
-      inspectedTargetsByIdentity.set(targetKey, target);
+    if (!inspectedTargetsByIdentity.has(target.identity)) {
+      inspectedTargetsByIdentity.set(target.identity, target);
     }
   }
   for (const [index, delivery] of deliveries.entries()) {
     deadline.assertActive();
     const inspectedTarget = inspectedTargets.get(delivery.path) ??
-      await inspectTarget(delivery, deadline, false);
-    const targetKey =
-      `${inspectedTarget.identity.dev}:${inspectedTarget.identity.ino}`;
+      await inspectTarget(delivery, deadline, targetHandles, false);
+    const targetKey = inspectedTarget.identity;
     const cachedTarget = inspectedTargetsByIdentity.get(targetKey);
     const target = cachedTarget === undefined
       ? inspectedTarget

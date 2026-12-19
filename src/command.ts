@@ -66,8 +66,9 @@ export async function requestCommand(
   }
   deadline.assertActive();
 
+  await using targetHandles = new AsyncDisposableStack();
   const { request, targets } = await deadline.run(
-    validateRequest(raw, deadline),
+    validateRequest(raw, deadline, targetHandles),
   );
   if (KEY_KONG_TESTING && process.env.KEY_KONG_TEST_INTERNAL_FAILURE) {
     throw new Error("forced internal failure");

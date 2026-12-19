@@ -68,14 +68,16 @@ if (
 
 switch (process.env.KEY_KONG_FAKE_MODE) {
   case "block":
-    await new Promise(() => {});
-    break;
   case "resist_termination":
-    process.on("SIGTERM", () => {});
-    await new Promise(() => {});
+    if (process.env.KEY_KONG_FAKE_MODE === "resist_termination") {
+      process.on("SIGTERM", () => {});
+    }
+    // Bun exits on an unsettled top-level await without a live handle.
+    setInterval(() => {}, 60_000);
     break;
   case "late":
     await Bun.sleep(500);
+    // falls through
   case "cancel":
     console.log('{"status":"cancelled"}');
     break;

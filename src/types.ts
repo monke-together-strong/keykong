@@ -1,3 +1,5 @@
+import type { TargetIdentity } from "./target";
+
 export type FieldType = "text" | "secret" | "select" | "multi_select";
 export type ResponseValue = string | string[];
 
@@ -71,7 +73,7 @@ export interface PromptRequest {
 export interface DeliveryWorkerRequest {
   deliveries: Delivery[];
   values: Record<string, ResponseValue>;
-  targets: Array<[string, { dev: string; ino: string }]>;
+  targets: Array<[string, TargetIdentity]>;
 }
 
 export type PromptResponse =
