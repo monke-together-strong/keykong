@@ -45,6 +45,13 @@ function failure(error: unknown): Execution {
   };
 }
 
+// Bun.write can block the deadline timer on a full, inherited pipe.
+async function writeOutput(stream: typeof Bun.stdout, text: string) {
+  const writer = stream.writer();
+  writer.write(text);
+  await writer.flush();
+}
+
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === "schema") {
   console.log(JSON.stringify(requestSchema));
@@ -81,10 +88,10 @@ const diagnostic = !("status" in execution.result)
   ? "request deadline expired"
   : execution.result.error?.message;
 try {
-  await processDeadline.run(Bun.write(Bun.stdout, output));
+  await processDeadline.run(writeOutput(Bun.stdout, output));
   if (diagnostic) {
     await processDeadline.run(
-      Bun.write(Bun.stderr, `${diagnostic}\n`),
+      writeOutput(Bun.stderr, `${diagnostic}\n`),
     );
   }
 } catch (error) {

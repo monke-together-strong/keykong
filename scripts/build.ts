@@ -23,6 +23,8 @@ await mkdir(dirname(output), { recursive: true });
 
 const build = await Bun.build({
   compile: {
+    aot: true,
+    trim: true,
     autoloadBunfig: false,
     autoloadDotenv: false,
     outfile: output,
