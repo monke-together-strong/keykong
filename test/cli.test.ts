@@ -18,9 +18,10 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseEnv } from "node:util";
+import { testingCLI } from "./setup";
 
 const root = resolve(import.meta.dir, "..");
-const cli = join(root, "dist/bin/keykong");
+const cli = testingCLI();
 const fakePrompt = join(root, "test/fake-prompt.ts");
 let directory: string;
 
@@ -262,40 +263,28 @@ describe("built CLI response request", () => {
     expect(JSON.parse(result.stdout).error.code).toBe("PROMPT_FAILED");
   });
 
-  test("a blocked helper is terminated at the whole-request deadline", async () => {
-    const pidMarker = join(directory, "blocked-helper.pid");
-    const started = performance.now();
-    const result = run(["request", "-"], {
-      stdin: request(),
-      mode: "block",
-      deadlineMS: 100,
-      pidMarker,
-    });
+  test.each(["block", "resist_termination"])(
+    "the whole-request deadline reaps a blocked helper (%s)",
+    async (mode) => {
+      const pidMarker = join(directory, `${mode}.pid`);
+      const started = performance.now();
+      const result = run(["request", "-"], {
+        stdin: request(),
+        mode,
+        // The CLI reserves half of a short deadline for output. Leave enough
+        // startup time for the helper to reach its blocking state under load.
+        deadlineMS: 500,
+        pidMarker,
+      });
 
-    expect(performance.now() - started).toBeLessThan(1_000);
-    expect(result.code).toBe(1);
-    expect(result.stdout).toBe('{"status":"expired","values":{}}\n');
-    expect(result.stderr).toBe("request deadline expired\n");
-    const helperPID = Number(await readFile(pidMarker, "utf8"));
-    expect(() => process.kill(helperPID, 0)).toThrow();
-  });
-
-  test("a helper resisting graceful termination is forcefully reaped", async () => {
-    const pidMarker = join(directory, "resistant-helper.pid");
-    const started = performance.now();
-    const result = run(["request", "-"], {
-      stdin: request(),
-      mode: "resist_termination",
-      deadlineMS: 100,
-      pidMarker,
-    });
-
-    expect(performance.now() - started).toBeLessThan(1_000);
-    expect(result.code).toBe(1);
-    expect(result.stdout).toBe('{"status":"expired","values":{}}\n');
-    const helperPID = Number(await readFile(pidMarker, "utf8"));
-    expect(() => process.kill(helperPID, 0)).toThrow();
-  });
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe('{"status":"expired","values":{}}\n');
+      expect(result.stderr).toBe("request deadline expired\n");
+      const helperPID = Number(await readFile(pidMarker, "utf8"));
+      expect(() => process.kill(helperPID, 0)).toThrow();
+    },
+  );
 
   test("a late helper response is discarded after expiry", () => {
     const result = run(["request", "-"], {
@@ -1467,19 +1456,22 @@ describe("built CLI response request", () => {
     );
   });
 
-  test("deadline covers delivery work", async () => {
-    const target = join(directory, "blocked-delivery.txt");
-    const pidMarker = join(directory, "delivery-worker.pid");
-    await writeFile(target, "");
+  test.each([
+    { operation: "append", initial: "", payload: deliveryRequest },
+    { operation: "set_env", initial: "API_TOKEN=old\n", payload: setEnvRequest },
+  ])("deadline stops a blocked $operation write", async ({ operation, initial, payload }) => {
+    const target = join(directory, `blocked-${operation}.txt`);
+    const pidMarker = join(directory, `${operation}-worker.pid`);
+    await writeFile(target, initial);
     const child = Bun.spawn([cli, "request", "-"], {
-      stdin: new TextEncoder().encode(deliveryRequest(target)),
+      stdin: new TextEncoder().encode(payload(target)),
       stdout: "pipe",
       stderr: "pipe",
       env: {
         ...Bun.env,
         KEY_KONG_PROMPT_EXECUTABLE: fakePrompt,
-        KEY_KONG_TEST_DEADLINE_MS: "100",
-        KEY_KONG_TEST_BLOCK_WRITE_MS: "200",
+        KEY_KONG_TEST_DEADLINE_MS: "500",
+        KEY_KONG_TEST_BLOCK_WRITE_MS: "1000",
         KEY_KONG_TEST_DELIVERY_PID_MARKER: pidMarker,
       },
     });
@@ -1487,37 +1479,10 @@ describe("built CLI response request", () => {
     const stderr = new Response(child.stderr).text();
 
     expect(await child.exited).toBe(1);
-    expect(await stdout).toBe(
-      '{"status":"expired","values":{}}\n',
-    );
+    expect(await stdout).toBe('{"status":"expired","values":{}}\n');
     expect(await stderr).toBe("request deadline expired\n");
     expect(Number(await readFile(pidMarker, "utf8"))).toBe(child.pid);
-    expect(await readFile(target, "utf8")).toBe("");
-  });
-
-  test("deadline stops set_env before a blocked write", async () => {
-    const target = join(directory, "blocked-set-env.env");
-    await writeFile(target, "API_TOKEN=old\n");
-    const child = Bun.spawn([cli, "request", "-"], {
-      stdin: new TextEncoder().encode(setEnvRequest(target)),
-      stdout: "pipe",
-      stderr: "pipe",
-      env: {
-        ...Bun.env,
-        KEY_KONG_PROMPT_EXECUTABLE: fakePrompt,
-        KEY_KONG_TEST_DEADLINE_MS: "100",
-        KEY_KONG_TEST_BLOCK_WRITE_MS: "200",
-      },
-    });
-    const stdout = new Response(child.stdout).text();
-    const stderr = new Response(child.stderr).text();
-
-    expect(await child.exited).toBe(1);
-    expect(await stdout).toBe(
-      '{"status":"expired","values":{}}\n',
-    );
-    expect(await stderr).toBe("request deadline expired\n");
-    expect(await readFile(target, "utf8")).toBe("API_TOKEN=old\n");
+    expect(await readFile(target, "utf8")).toBe(initial);
   });
 
   test("blocked caller output cannot extend the process deadline", async () => {

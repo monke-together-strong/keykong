@@ -3,10 +3,10 @@ import { once } from "node:events";
 import { request } from "node:http";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { testingCLI } from "./setup";
 
-const root = resolve(import.meta.dir, "..");
-const cli = join(root, "dist/bin/keykong");
+const cli = testingCLI();
 const owner = "owner@example.com";
 let directory: string;
 let tailscaleLog: string;

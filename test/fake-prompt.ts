@@ -4,8 +4,6 @@ export {};
 
 const marker = process.env.KEY_KONG_FAKE_MARKER;
 if (marker) await Bun.write(marker, "launched");
-const pidMarker = process.env.KEY_KONG_FAKE_PID_MARKER;
-if (pidMarker) await Bun.write(pidMarker, String(process.pid));
 
 const request = JSON.parse(await Bun.stdin.text());
 const secret = process.env.KEY_KONG_FAKE_SECRET ?? "highly-secret";
@@ -68,13 +66,17 @@ if (
 
 switch (process.env.KEY_KONG_FAKE_MODE) {
   case "block":
-  case "resist_termination":
+  case "resist_termination": {
     if (process.env.KEY_KONG_FAKE_MODE === "resist_termination") {
       process.on("SIGTERM", () => {});
     }
+    // Record readiness only after installing the requested signal behavior.
+    const pidMarker = process.env.KEY_KONG_FAKE_PID_MARKER;
+    if (pidMarker) await Bun.write(pidMarker, String(process.pid));
     // Bun exits on an unsettled top-level await without a live handle.
     setInterval(() => {}, 60_000);
     break;
+  }
   case "late":
     await Bun.sleep(500);
     // falls through
